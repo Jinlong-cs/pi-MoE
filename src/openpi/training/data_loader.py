@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import lerobot.common.datasets.lerobot_dataset as lerobot_dataset
 import numpy as np
 import torch
+import torch.utils.data
 
 import openpi.models.model as _model
 import openpi.training.config as _config
@@ -137,12 +138,33 @@ def create_torch_dataset(
     if repo_id == "fake":
         return FakeDataset(model_config, num_samples=1024)
 
+    if data_config.repo_ids:
+        if data_config.prompt_from_task:
+            raise ValueError("prompt_from_task is not supported for multi-repo LeRobot datasets.")
+        return torch.utils.data.ConcatDataset(
+            [
+                lerobot_dataset.LeRobotDataset(
+                    local_repo_id,
+                    delta_timestamps={
+                        key: [
+                            t / lerobot_dataset.LeRobotDatasetMetadata(local_repo_id).fps for t in range(action_horizon)
+                        ]
+                        for key in data_config.action_sequence_keys
+                    },
+                    video_backend=data_config.video_backend,
+                )
+                for local_repo_id in data_config.repo_ids
+            ]
+        )
+
     dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
+    delta_timestamps = {
+        key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
+    }
     dataset = lerobot_dataset.LeRobotDataset(
         data_config.repo_id,
-        delta_timestamps={
-            key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
-        },
+        delta_timestamps=delta_timestamps,
+        video_backend=data_config.video_backend,
     )
 
     if data_config.prompt_from_task:

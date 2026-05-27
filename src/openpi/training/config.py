@@ -5,6 +5,7 @@ from collections.abc import Sequence
 import dataclasses
 import difflib
 import logging
+import os
 import pathlib
 from typing import Any, Literal, Protocol, TypeAlias
 
@@ -22,6 +23,7 @@ import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
+import openpi.shared.nnx_utils as nnx_utils
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.polaris_config as polaris_config
 import openpi.training.misc.roboarena_config as roboarena_config
@@ -65,6 +67,10 @@ class AssetsConfig:
 class DataConfig:
     # LeRobot repo id. If None, fake data will be created.
     repo_id: str | None = None
+    # Optional list of local LeRobot dataset roots or repo ids to concatenate.
+    repo_ids: Sequence[str] = ()
+    # Optional video backend override for LeRobot datasets.
+    video_backend: str | None = None
     # Directory within the assets directory containing the data assets.
     asset_id: str | None = None
     # Contains precomputed normalization stats. If None, normalization will not be performed.
@@ -179,11 +185,14 @@ class DataConfigFactory(abc.ABC):
     def create_base_config(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         repo_id = self.repo_id if self.repo_id is not tyro.MISSING else None
         asset_id = self.assets.asset_id or repo_id
+        norm_stats = None
+        if self.assets.assets_dir is not None or assets_dirs.exists():
+            norm_stats = self._load_norm_stats(epath.Path(self.assets.assets_dir or assets_dirs), asset_id)
         return dataclasses.replace(
             self.base_config or DataConfig(),
             repo_id=repo_id,
             asset_id=asset_id,
-            norm_stats=self._load_norm_stats(epath.Path(self.assets.assets_dir or assets_dirs), asset_id),
+            norm_stats=norm_stats,
             use_quantile_norm=model_config.model_type != ModelType.PI0,
         )
 
@@ -352,6 +361,37 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
             repack_transforms=repack_transform,
             data_transforms=data_transforms,
             model_transforms=model_transforms,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LocalLeRobotLiberoDataConfig(LeRobotLiberoDataConfig):
+    repo_ids: Sequence[str] = ()
+    video_backend: str | None = "pyav"
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        data_config = super().create(assets_dirs, model_config)
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/image": "observation.images.image",
+                        "observation/wrist_image": "observation.images.wrist_image",
+                        "observation/state": "observation.state",
+                        "actions": "action",
+                        "prompt": "task",
+                    }
+                )
+            ]
+        )
+        return dataclasses.replace(
+            data_config,
+            repo_ids=self.repo_ids,
+            video_backend=self.video_backend,
+            repack_transforms=repack_transform,
+            action_sequence_keys=("action",),
+            prompt_from_task=False,
         )
 
 
@@ -554,6 +594,59 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if self.resume and self.overwrite:
             raise ValueError("Cannot resume and overwrite at the same time.")
+
+
+_LOCAL_LIBERO_ROOT = pathlib.Path(
+    os.environ.get("OPENPI_LOCAL_LIBERO_ROOT", "data/libero_mujoco3.3.2")
+).expanduser().resolve()
+_LOCAL_LIBERO_SUITE_PATHS = tuple(
+    str(_LOCAL_LIBERO_ROOT / suite)
+    for suite in (
+        "libero_spatial_no_noops_lerobot",
+        "libero_object_no_noops_lerobot",
+        "libero_goal_no_noops_lerobot",
+        "libero_10_no_noops_lerobot",
+    )
+)
+
+
+def _local_libero_data() -> LocalLeRobotLiberoDataConfig:
+    return LocalLeRobotLiberoDataConfig(
+        repo_id="pi05_larmoe_libero_local",
+        repo_ids=_LOCAL_LIBERO_SUITE_PATHS,
+        base_config=DataConfig(prompt_from_task=False),
+        extra_delta_transform=False,
+    )
+
+
+def _pi05_larmoe_model(stage: str, *, dummy: bool = False) -> pi0_config.Pi0Config:
+    variants = {"paligemma_variant": "dummy", "action_expert_variant": "dummy"} if dummy else {}
+    return pi0_config.Pi0Config(
+        pi05=True,
+        action_horizon=10,
+        discrete_state_input=False,
+        lar_moe=pi0_config.LARMoeConfig(stage=stage),  # type: ignore[attr-defined]
+        **variants,
+    )
+
+
+def _trainable_lar_filter(*patterns: str) -> Filter:
+    return nnx.Not(nnx.Any(*(nnx_utils.PathRegex(pattern) for pattern in patterns)))
+
+
+_LAR_STAGE1_FREEZE_FILTER = _trainable_lar_filter(
+    ".*lar/(student|teacher|reconstruction).*",
+)
+_LAR_STAGE2B_FREEZE_FILTER = _trainable_lar_filter(
+    ".*lar/router.*",
+    ".*lar/expert.*",
+    ".*lar/residual_scale.*",
+    ".*lar/temperature.*",
+)
+_LAR_STAGE3_FREEZE_FILTER = _trainable_lar_filter(
+    ".*lar/expert.*",
+    ".*lar/residual_scale.*",
+)
 
 
 # Use `get_config` if you need to get a config by name in your code.
@@ -761,6 +854,78 @@ _CONFIGS = [
         pytorch_weight_path="/path/to/your/pytorch_weight_path",
         num_train_steps=30_000,
     ),
+    TrainConfig(
+        name="pi05_larmoe_libero_stage1",
+        project_name="pi05-larmoe-libero",
+        model=_pi05_larmoe_model("stage1"),
+        data=_local_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=None,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE1_FREEZE_FILTER,
+        num_train_steps=10_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
+    TrainConfig(
+        name="pi05_larmoe_libero_stage2b",
+        project_name="pi05-larmoe-libero",
+        model=_pi05_larmoe_model("stage2b"),
+        data=_local_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=10_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=0.999,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE2B_FREEZE_FILTER,
+        num_train_steps=30_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
+    TrainConfig(
+        name="pi05_larmoe_libero_stage3",
+        project_name="pi05-larmoe-libero",
+        model=_pi05_larmoe_model("stage3"),
+        data=_local_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=0.999,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE3_FREEZE_FILTER,
+        num_train_steps=10_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
     #
     # Fine-tuning Aloha configs.
     #
@@ -964,6 +1129,42 @@ _CONFIGS = [
         overwrite=True,
         exp_name="debug_pi05",
         wandb_enabled=False,
+    ),
+    TrainConfig(
+        name="debug_pi05_larmoe_stage1",
+        model=_pi05_larmoe_model("stage1", dummy=True),
+        data=FakeDataConfig(),
+        batch_size=2,
+        num_train_steps=2,
+        overwrite=True,
+        exp_name="debug_pi05_larmoe_stage1",
+        wandb_enabled=False,
+        freeze_filter=_LAR_STAGE1_FREEZE_FILTER,
+        ema_decay=None,
+    ),
+    TrainConfig(
+        name="debug_pi05_larmoe_stage2b",
+        model=_pi05_larmoe_model("stage2b", dummy=True),
+        data=FakeDataConfig(),
+        batch_size=2,
+        num_train_steps=2,
+        overwrite=True,
+        exp_name="debug_pi05_larmoe_stage2b",
+        wandb_enabled=False,
+        freeze_filter=_LAR_STAGE2B_FREEZE_FILTER,
+        ema_decay=None,
+    ),
+    TrainConfig(
+        name="debug_pi05_larmoe_stage3",
+        model=_pi05_larmoe_model("stage3", dummy=True),
+        data=FakeDataConfig(),
+        batch_size=2,
+        num_train_steps=2,
+        overwrite=True,
+        exp_name="debug_pi05_larmoe_stage3",
+        wandb_enabled=False,
+        freeze_filter=_LAR_STAGE3_FREEZE_FILTER,
+        ema_decay=None,
     ),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),

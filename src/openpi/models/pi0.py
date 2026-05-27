@@ -9,6 +9,7 @@ from typing_extensions import override
 
 from openpi.models import model as _model
 from openpi.models import pi0_config
+from openpi.models.lar_moe import LARMoe
 import openpi.models.gemma as _gemma
 import openpi.models.siglip as _siglip
 from openpi.shared import array_typing as at
@@ -99,6 +100,17 @@ class Pi0(_model.BaseModel):
             self.action_time_mlp_out = nnx.Linear(action_expert_config.width, action_expert_config.width, rngs=rngs)
         self.action_out_proj = nnx.Linear(action_expert_config.width, config.action_dim, rngs=rngs)
 
+        self.lar = None
+        if config.lar_moe is not None:
+            self.lar = LARMoe(
+                prefix_width=paligemma_config.width,
+                action_width=action_expert_config.width,
+                action_dim=config.action_dim,
+                action_horizon=config.action_horizon,
+                config=config.lar_moe,
+                rngs=rngs,
+            )
+
         # This attribute gets automatically set by model.train() and model.eval().
         self.deterministic = True
 
@@ -185,12 +197,31 @@ class Pi0(_model.BaseModel):
         ar_mask = jnp.array(ar_mask)
         return tokens, input_mask, ar_mask, adarms_cond
 
+    def encode_prefix_outputs(self, observation: _model.Observation):
+        prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
+        prefix_attn_mask = make_attn_mask(prefix_mask, prefix_ar_mask)
+        positions = jnp.cumsum(prefix_mask, axis=1) - 1
+        (prefix_out, _), _ = self.PaliGemma.llm([prefix_tokens, None], mask=prefix_attn_mask, positions=positions)
+        return prefix_out, prefix_mask
+
+    def apply_lar_residual(self, action_tokens, prefix_out, prefix_mask, *, freeze_router: bool = False):
+        if self.lar is None or self.lar.config.stage == "stage1":
+            return action_tokens, None
+        latent = self.lar.student_latent(prefix_out, prefix_mask)
+        route_probs = self.lar.route_probs(latent, freeze_router=freeze_router)
+        return self.lar.apply_residual(action_tokens, route_probs), route_probs
+
     @override
     def compute_loss(
         self, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions, *, train: bool = False
     ) -> at.Float[at.Array, "*b ah"]:
         preprocess_rng, noise_rng, time_rng = jax.random.split(rng, 3)
         observation = _model.preprocess_observation(preprocess_rng, observation, train=train)
+
+        if self.lar is not None and self.lar.config.stage == "stage1":
+            prefix_out, prefix_mask = self.encode_prefix_outputs(observation)
+            loss, _ = self.lar.stage1_loss_and_metrics(prefix_out, prefix_mask, actions)
+            return jnp.broadcast_to(loss, actions.shape[:-1])
 
         batch_shape = actions.shape[:-2]
         noise = jax.random.normal(noise_rng, actions.shape)
@@ -209,9 +240,53 @@ class Pi0(_model.BaseModel):
         (prefix_out, suffix_out), _ = self.PaliGemma.llm(
             [prefix_tokens, suffix_tokens], mask=attn_mask, positions=positions, adarms_cond=[None, adarms_cond]
         )
-        v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
+        action_tokens, _ = self.apply_lar_residual(suffix_out[:, -self.action_horizon :], prefix_out, prefix_mask)
+        v_t = self.action_out_proj(action_tokens)
 
         return jnp.mean(jnp.square(v_t - u_t), axis=-1)
+
+    def compute_loss_and_metrics(
+        self, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions, *, train: bool = False
+    ):
+        preprocess_rng, noise_rng, time_rng = jax.random.split(rng, 3)
+        observation = _model.preprocess_observation(preprocess_rng, observation, train=train)
+
+        if self.lar is not None and self.lar.config.stage == "stage1":
+            prefix_out, prefix_mask = self.encode_prefix_outputs(observation)
+            return self.lar.stage1_loss_and_metrics(prefix_out, prefix_mask, actions)
+
+        batch_shape = actions.shape[:-2]
+        noise = jax.random.normal(noise_rng, actions.shape)
+        time = jax.random.beta(time_rng, 1.5, 1, batch_shape) * 0.999 + 0.001
+        time_expanded = time[..., None, None]
+        x_t = time_expanded * noise + (1 - time_expanded) * actions
+        u_t = noise - actions
+
+        prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
+        suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(observation, x_t, time)
+        input_mask = jnp.concatenate([prefix_mask, suffix_mask], axis=1)
+        ar_mask = jnp.concatenate([prefix_ar_mask, suffix_ar_mask], axis=0)
+        attn_mask = make_attn_mask(input_mask, ar_mask)
+        positions = jnp.cumsum(input_mask, axis=1) - 1
+        (prefix_out, suffix_out), _ = self.PaliGemma.llm(
+            [prefix_tokens, suffix_tokens], mask=attn_mask, positions=positions, adarms_cond=[None, adarms_cond]
+        )
+        action_tokens, route_probs = self.apply_lar_residual(
+            suffix_out[:, -self.action_horizon :],
+            prefix_out,
+            prefix_mask,
+            freeze_router=self.lar is not None and self.lar.config.stage == "stage3",
+        )
+        v_t = self.action_out_proj(action_tokens)
+        flow_loss = jnp.mean(jnp.square(v_t - u_t))
+
+        metrics = {"flow_loss": flow_loss}
+        total_loss = flow_loss
+        if self.lar is not None and route_probs is not None:
+            aux_loss, lar_metrics = self.lar.policy_aux_loss_and_metrics(prefix_out, prefix_mask, actions, route_probs)
+            total_loss = self.lar.config.flow_weight * flow_loss + aux_loss
+            metrics.update(lar_metrics)
+        return total_loss, metrics
 
     @override
     def sample_actions(
@@ -234,7 +309,14 @@ class Pi0(_model.BaseModel):
         prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
         prefix_attn_mask = make_attn_mask(prefix_mask, prefix_ar_mask)
         positions = jnp.cumsum(prefix_mask, axis=1) - 1
-        _, kv_cache = self.PaliGemma.llm([prefix_tokens, None], mask=prefix_attn_mask, positions=positions)
+        (prefix_out, _), kv_cache = self.PaliGemma.llm(
+            [prefix_tokens, None], mask=prefix_attn_mask, positions=positions
+        )
+
+        route_probs = None
+        if self.lar is not None and self.lar.config.stage != "stage1":
+            latent = self.lar.student_latent(prefix_out, prefix_mask)
+            route_probs = self.lar.route_probs(latent, freeze_router=True)
 
         def step(carry):
             x_t, time = carry
@@ -266,7 +348,10 @@ class Pi0(_model.BaseModel):
                 adarms_cond=[None, adarms_cond],
             )
             assert prefix_out is None
-            v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
+            action_tokens = suffix_out[:, -self.action_horizon :]
+            if self.lar is not None and route_probs is not None:
+                action_tokens = self.lar.apply_residual(action_tokens, route_probs)
+            v_t = self.action_out_proj(action_tokens)
 
             return x_t + dt * v_t, time + dt
 
