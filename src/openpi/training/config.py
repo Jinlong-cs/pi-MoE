@@ -619,6 +619,17 @@ def _local_libero_data() -> LocalLeRobotLiberoDataConfig:
     )
 
 
+_OPENPI_LIBERO_REPO_ID = os.environ.get("OPENPI_LIBERO_REPO_ID", "physical-intelligence/libero")
+
+
+def _openpi_libero_data() -> LeRobotLiberoDataConfig:
+    return LeRobotLiberoDataConfig(
+        repo_id=_OPENPI_LIBERO_REPO_ID,
+        base_config=DataConfig(prompt_from_task=True),
+        extra_delta_transform=False,
+    )
+
+
 def _pi05_larmoe_model(stage: str, *, dummy: bool = False) -> pi0_config.Pi0Config:
     variants = {"paligemma_variant": "dummy", "action_expert_variant": "dummy"} if dummy else {}
     return pi0_config.Pi0Config(
@@ -637,7 +648,7 @@ def _trainable_lar_filter(*patterns: str) -> Filter:
 _LAR_STAGE1_FREEZE_FILTER = _trainable_lar_filter(
     ".*lar/(student|teacher|reconstruction).*",
 )
-_LAR_STAGE2B_FREEZE_FILTER = _trainable_lar_filter(
+_LAR_STAGE2_FREEZE_FILTER = _trainable_lar_filter(
     ".*lar/router.*",
     ".*lar/expert.*",
     ".*lar/residual_scale.*",
@@ -856,7 +867,7 @@ _CONFIGS = [
     ),
     TrainConfig(
         name="pi05_larmoe_libero_stage1",
-        project_name="pi05-larmoe-libero",
+        project_name="pi05-larmoe-hybrid-libero",
         model=_pi05_larmoe_model("stage1"),
         data=_local_libero_data(),
         batch_size=256,
@@ -879,9 +890,9 @@ _CONFIGS = [
         num_workers=4,
     ),
     TrainConfig(
-        name="pi05_larmoe_libero_stage2b",
-        project_name="pi05-larmoe-libero",
-        model=_pi05_larmoe_model("stage2b"),
+        name="pi05_larmoe_libero_stage2",
+        project_name="pi05-larmoe-hybrid-libero",
+        model=_pi05_larmoe_model("stage2"),
         data=_local_libero_data(),
         batch_size=256,
         lr_schedule=_optimizer.CosineDecaySchedule(
@@ -895,7 +906,7 @@ _CONFIGS = [
         weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
             "gs://openpi-assets/checkpoints/pi05_base/params"
         ),
-        freeze_filter=_LAR_STAGE2B_FREEZE_FILTER,
+        freeze_filter=_LAR_STAGE2_FREEZE_FILTER,
         num_train_steps=30_000,
         save_interval=1000,
         keep_period=5000,
@@ -904,9 +915,81 @@ _CONFIGS = [
     ),
     TrainConfig(
         name="pi05_larmoe_libero_stage3",
-        project_name="pi05-larmoe-libero",
+        project_name="pi05-larmoe-hybrid-libero",
         model=_pi05_larmoe_model("stage3"),
         data=_local_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=0.999,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE3_FREEZE_FILTER,
+        num_train_steps=10_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
+    TrainConfig(
+        name="pi05_larmoe_openpi_libero_stage1",
+        project_name="pi05-larmoe-hybrid-libero",
+        model=_pi05_larmoe_model("stage1"),
+        data=_openpi_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=None,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE1_FREEZE_FILTER,
+        num_train_steps=10_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
+    TrainConfig(
+        name="pi05_larmoe_openpi_libero_stage2",
+        project_name="pi05-larmoe-hybrid-libero",
+        model=_pi05_larmoe_model("stage2"),
+        data=_openpi_libero_data(),
+        batch_size=256,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=10_000,
+            peak_lr=5e-5,
+            decay_steps=1_000_000,
+            decay_lr=5e-5,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
+        ema_decay=0.999,
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi05_base/params"
+        ),
+        freeze_filter=_LAR_STAGE2_FREEZE_FILTER,
+        num_train_steps=30_000,
+        save_interval=1000,
+        keep_period=5000,
+        fsdp_devices=8,
+        num_workers=4,
+    ),
+    TrainConfig(
+        name="pi05_larmoe_openpi_libero_stage3",
+        project_name="pi05-larmoe-hybrid-libero",
+        model=_pi05_larmoe_model("stage3"),
+        data=_openpi_libero_data(),
         batch_size=256,
         lr_schedule=_optimizer.CosineDecaySchedule(
             warmup_steps=1_000,
@@ -1143,15 +1226,15 @@ _CONFIGS = [
         ema_decay=None,
     ),
     TrainConfig(
-        name="debug_pi05_larmoe_stage2b",
-        model=_pi05_larmoe_model("stage2b", dummy=True),
+        name="debug_pi05_larmoe_stage2",
+        model=_pi05_larmoe_model("stage2", dummy=True),
         data=FakeDataConfig(),
         batch_size=2,
         num_train_steps=2,
         overwrite=True,
-        exp_name="debug_pi05_larmoe_stage2b",
+        exp_name="debug_pi05_larmoe_stage2",
         wandb_enabled=False,
-        freeze_filter=_LAR_STAGE2B_FREEZE_FILTER,
+        freeze_filter=_LAR_STAGE2_FREEZE_FILTER,
         ema_decay=None,
     ),
     TrainConfig(
