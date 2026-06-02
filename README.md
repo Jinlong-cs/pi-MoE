@@ -54,6 +54,12 @@ NOTE: `GIT_LFS_SKIP_SMUDGE=1` is needed to pull LeRobot as a dependency.
 **Docker**: As an alternative to uv installation, we provide instructions for installing openpi using Docker. If you encounter issues with your system setup, consider using Docker to simplify installation. See [Docker Setup](docs/docker.md) for more details.
 
 
+## pi0.5 Hybrid LAR-MoE
+
+This branch adds a hybrid LAR-MoE variant for $\pi_{0.5}$ LIBERO training. Stage 1 learns the latent-aligned student and teacher representation. Stage 2 keeps the pretrained dense $\pi_{0.5}$ action path and adds latent-routed action-space residual experts. Stage 3 freezes the router and refines the residual experts.
+
+![pi0.5 Hybrid LAR-MoE architecture](docs/assets/pi05_hybrid_larmoe_architecture.svg)
+
 
 
 ## Model Checkpoints

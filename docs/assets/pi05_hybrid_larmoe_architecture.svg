@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="610" viewBox="0 0 1180 610" role="img" aria-labelledby="title desc">
+  <title id="title">pi0.5 Hybrid LAR-MoE architecture</title>
+  <desc id="desc">Diagram of Stage 1 latent pretraining and Stage 2/3 latent-routed residual action experts on top of the dense pi0.5 action path.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#3a4658"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .panel { fill: #ffffff; stroke: #d8dee8; stroke-width: 1.5; rx: 8; }
+      .box { fill: #f4f7fb; stroke: #9aa8bb; stroke-width: 1.5; rx: 7; }
+      .dense { fill: #ecf7f1; stroke: #5d9b76; }
+      .latent { fill: #eef3ff; stroke: #6d86c7; }
+      .expert { fill: #fff4e7; stroke: #d08b33; }
+      .stage { fill: #202938; font: 700 20px Inter, Arial, sans-serif; }
+      .label { fill: #253044; font: 600 15px Inter, Arial, sans-serif; }
+      .small { fill: #475569; font: 13px Inter, Arial, sans-serif; }
+      .mono { fill: #334155; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .arrow { stroke: #3a4658; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+      .soft { stroke: #7b8798; stroke-width: 1.6; fill: none; marker-end: url(#arrow); stroke-dasharray: 5 5; }
+      .plus { fill: #ffffff; stroke: #3a4658; stroke-width: 2; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1180" height="610"/>
+
+  <rect class="panel" x="30" y="35" width="1120" height="235"/>
+  <text class="stage" x="55" y="72">Stage 1: latent pretraining</text>
+  <text class="small" x="55" y="96">Learn a student latent from observation and a teacher latent from observation plus future action chunk.</text>
+
+  <rect class="box latent" x="70" y="135" width="190" height="62"/>
+  <text class="label" x="105" y="162">Observation</text>
+  <text class="mono" x="105" y="182">images + prompt + state</text>
+
+  <rect class="box latent" x="330" y="85" width="190" height="62"/>
+  <text class="label" x="370" y="112">Student</text>
+  <text class="mono" x="365" y="132">z_hat = phi_s(obs)</text>
+
+  <rect class="box latent" x="330" y="185" width="190" height="62"/>
+  <text class="label" x="372" y="212">Teacher</text>
+  <text class="mono" x="348" y="232">z = phi_t(obs, actions)</text>
+
+  <rect class="box" x="610" y="185" width="180" height="62"/>
+  <text class="label" x="655" y="212">Decoder</text>
+  <text class="mono" x="638" y="232">reconstruct actions</text>
+
+  <rect class="box" x="880" y="105" width="200" height="102"/>
+  <text class="label" x="930" y="133">Losses</text>
+  <text class="mono" x="907" y="157">MSE(z_hat, stopgrad(z))</text>
+  <text class="mono" x="907" y="181">MSE(actions_hat, actions)</text>
+
+  <path class="arrow" d="M260 166 C292 166 295 116 330 116"/>
+  <path class="arrow" d="M260 166 C292 166 295 216 330 216"/>
+  <path class="arrow" d="M520 216 L610 216"/>
+  <path class="soft" d="M520 116 C650 116 740 118 880 145"/>
+  <path class="soft" d="M790 216 C835 216 845 182 880 174"/>
+
+  <rect class="panel" x="30" y="305" width="1120" height="270"/>
+  <text class="stage" x="55" y="342">Stage 2 / Stage 3: hybrid LAR-MoE policy training</text>
+  <text class="small" x="55" y="366">Keep the dense pi0.5 action path and add latent-routed action-space residual experts.</text>
+
+  <rect class="box latent" x="70" y="425" width="180" height="62"/>
+  <text class="label" x="105" y="452">Observation</text>
+  <text class="mono" x="94" y="472">images + prompt + state</text>
+
+  <rect class="box dense" x="315" y="385" width="220" height="62"/>
+  <text class="label" x="360" y="412">pi0.5 dense path</text>
+  <text class="mono" x="343" y="432">base flow/action prediction</text>
+
+  <rect class="box latent" x="315" y="485" width="220" height="62"/>
+  <text class="label" x="368" y="512">Frozen student</text>
+  <text class="mono" x="350" y="532">z_hat = phi_s(obs)</text>
+
+  <rect class="box latent" x="600" y="485" width="170" height="62"/>
+  <text class="label" x="653" y="512">Router</text>
+  <text class="mono" x="620" y="532">p = softmax(MLP(z_hat))</text>
+
+  <rect class="box expert" x="600" y="370" width="240" height="72"/>
+  <text class="label" x="653" y="398">Action residual experts</text>
+  <text class="mono" x="624" y="421">sum_i p_i * expert_i(tokens)</text>
+
+  <circle class="plus" cx="920" cy="415" r="22"/>
+  <text class="label" x="914" y="421">+</text>
+
+  <rect class="box dense" x="990" y="384" width="120" height="62"/>
+  <text class="label" x="1017" y="411">Output</text>
+  <text class="mono" x="1011" y="431">base + residual</text>
+
+  <rect class="box" x="880" y="485" width="230" height="62"/>
+  <text class="label" x="916" y="512">Training schedule</text>
+  <text class="mono" x="898" y="532">Stage 2: train router + experts</text>
+  <text class="mono" x="898" y="550">Stage 3: freeze router, refine experts</text>
+
+  <path class="arrow" d="M250 456 C280 456 285 416 315 416"/>
+  <path class="arrow" d="M250 456 C280 456 285 516 315 516"/>
+  <path class="arrow" d="M535 416 L600 405"/>
+  <path class="arrow" d="M535 516 L600 516"/>
+  <path class="soft" d="M770 516 C810 516 835 454 600 420"/>
+  <path class="arrow" d="M840 406 L898 414"/>
+  <path class="arrow" d="M535 416 C710 416 800 415 898 415"/>
+  <path class="arrow" d="M942 415 L990 415"/>
+  <path class="soft" d="M770 516 L880 516"/>
+</svg>
