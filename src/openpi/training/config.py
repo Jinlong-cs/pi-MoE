@@ -564,6 +564,9 @@ class TrainConfig:
 
     # If true, will enable wandb logging.
     wandb_enabled: bool = True
+    # If true, training may upload local checkpoint files to W&B artifacts. The default keeps W&B metrics-only so
+    # checkpoints remain local under checkpoint_base_dir.
+    wandb_checkpoint_artifacts: bool = False
 
     # Used to pass metadata to the policy server.
     policy_metadata: dict[str, Any] | None = None
