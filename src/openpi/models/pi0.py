@@ -245,7 +245,8 @@ class Pi0(_model.BaseModel):
             prefix_mask,
             freeze_router=self.lar is not None and self.lar.config.stage == "stage3",
         )
-        v_t = self.action_out_proj(action_tokens)
+        base_v_t = self.action_out_proj(action_tokens)
+        v_t = base_v_t
         if self.lar is not None and route_probs is not None:
             v_t = self.lar.apply_action_residual(action_tokens, v_t, route_probs)
 
@@ -283,9 +284,12 @@ class Pi0(_model.BaseModel):
             prefix_mask,
             freeze_router=self.lar is not None and self.lar.config.stage == "stage3",
         )
-        v_t = self.action_out_proj(action_tokens)
+        base_v_t = self.action_out_proj(action_tokens)
+        v_t = base_v_t
+        residual_delta = None
         if self.lar is not None and route_probs is not None:
-            v_t = self.lar.apply_action_residual(action_tokens, v_t, route_probs)
+            residual_delta = self.lar.action_residual_delta(action_tokens, route_probs)
+            v_t = v_t + residual_delta.astype(v_t.dtype)
         flow_loss = jnp.mean(jnp.square(v_t - u_t))
 
         metrics = {"flow_loss": flow_loss}
@@ -299,6 +303,11 @@ class Pi0(_model.BaseModel):
                 )
                 total_loss = self.lar.config.flow_weight * flow_loss + aux_loss
                 metrics.update(lar_metrics)
+            if residual_delta is not None:
+                residual_l2 = jnp.mean(jnp.square(residual_delta.astype(jnp.float32)))
+                total_loss = total_loss + self.lar.config.residual_l2_weight * residual_l2
+                metrics["lar_residual_l2"] = residual_l2
+                metrics["lar_residual_rms"] = jnp.sqrt(residual_l2)
         return total_loss, metrics
 
     @override

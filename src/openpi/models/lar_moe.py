@@ -22,6 +22,7 @@ class LARMoeConfig:
     entropy_weight: float = 1.0e-3
     load_balance_weight: float = 1.0e-2
     distance_consistency_weight: float = 0.0
+    residual_l2_weight: float = 1.0e-4
 
 
 class LARMoe(nnx.Module):
@@ -102,7 +103,7 @@ class LARMoe(nnx.Module):
             logits = jax.lax.stop_gradient(logits)
         return jax.nn.softmax(logits, axis=-1)
 
-    def apply_action_residual(self, action_tokens, base_prediction, route_probs):
+    def action_residual_delta(self, action_tokens, route_probs):
         dtype = action_tokens.dtype
         down = self.expert_down.value.astype(dtype)
         up = self.expert_up.value.astype(dtype)
@@ -110,7 +111,10 @@ class LARMoe(nnx.Module):
         expert_hidden = jnp.einsum("btd,edr->bter", action_tokens, down)
         expert_hidden = jax.nn.silu(expert_hidden)
         expert_delta = jnp.einsum("bter,era->btea", expert_hidden, up)
-        delta = jnp.einsum("be,btea,e->bta", route_probs.astype(dtype), expert_delta, scales)
+        return jnp.einsum("be,btea,e->bta", route_probs.astype(dtype), expert_delta, scales)
+
+    def apply_action_residual(self, action_tokens, base_prediction, route_probs):
+        delta = self.action_residual_delta(action_tokens, route_probs)
         return base_prediction + delta.astype(base_prediction.dtype)
 
     def routing_metrics(self, route_probs):

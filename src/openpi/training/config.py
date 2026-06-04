@@ -623,6 +623,7 @@ def _local_libero_data() -> LocalLeRobotLiberoDataConfig:
 
 
 _OPENPI_LIBERO_REPO_ID = os.environ.get("OPENPI_LIBERO_REPO_ID", "physical-intelligence/libero")
+_PI05_LIBERO_PARAMS = "gs://openpi-assets/checkpoints/pi05_libero/params"
 
 
 def _openpi_libero_data() -> LeRobotLiberoDataConfig:
@@ -882,9 +883,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=None,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE1_FREEZE_FILTER,
         num_train_steps=10_000,
         save_interval=1000,
@@ -906,9 +905,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=0.999,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE2_FREEZE_FILTER,
         num_train_steps=30_000,
         save_interval=1000,
@@ -930,9 +927,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=0.999,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE3_FREEZE_FILTER,
         num_train_steps=10_000,
         save_interval=1000,
@@ -954,9 +949,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=None,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE1_FREEZE_FILTER,
         num_train_steps=10_000,
         save_interval=1000,
@@ -978,9 +971,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=0.999,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE2_FREEZE_FILTER,
         num_train_steps=30_000,
         save_interval=1000,
@@ -1002,9 +993,7 @@ _CONFIGS = [
         ),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         ema_decay=0.999,
-        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params"
-        ),
+        weight_loader=weight_loaders.FlexibleCheckpointWeightLoader(_PI05_LIBERO_PARAMS),
         freeze_filter=_LAR_STAGE3_FREEZE_FILTER,
         num_train_steps=10_000,
         save_interval=1000,
