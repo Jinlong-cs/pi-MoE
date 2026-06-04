@@ -28,6 +28,17 @@ import openpi.training.utils as training_utils
 import openpi.training.weight_loaders as _weight_loaders
 
 
+_WANDB_CHECKPOINT_EXCLUDE_GLOBS = (
+    "checkpoints/**",
+    "**/checkpoints/**",
+    "**/params/**",
+    "**/train_state/**",
+    "**/optimizer.pt",
+    "**/model.safetensors",
+    "**/*.ckpt",
+)
+
+
 def init_logging():
     """Custom logging format for better readability."""
     level_mapping = {"DEBUG": "D", "INFO": "I", "WARNING": "W", "ERROR": "E", "CRITICAL": "C"}
@@ -57,14 +68,28 @@ def init_wandb(config: _config.TrainConfig, *, resuming: bool, log_code: bool = 
         raise FileNotFoundError(f"Checkpoint directory {ckpt_dir} does not exist.")
     if resuming:
         run_id = (ckpt_dir / "wandb_id.txt").read_text().strip()
-        wandb.init(id=run_id, resume="must", project=config.project_name)
+        wandb.init(
+            id=run_id,
+            resume="must",
+            project=config.project_name,
+            save_code=False,
+            settings=wandb.Settings(ignore_globs=_WANDB_CHECKPOINT_EXCLUDE_GLOBS),
+        )
     else:
         wandb.init(
             name=config.exp_name,
             config=dataclasses.asdict(config),
             project=config.project_name,
+            save_code=False,
+            settings=wandb.Settings(ignore_globs=_WANDB_CHECKPOINT_EXCLUDE_GLOBS),
         )
         (ckpt_dir / "wandb_id.txt").write_text(wandb.run.id)
+
+    if config.wandb_checkpoint_artifacts:
+        raise NotImplementedError(
+            "W&B checkpoint artifact upload is disabled by default and is not implemented for this trainer."
+        )
+    logging.info("W&B logging is metrics-only; checkpoints remain local under %s", config.checkpoint_dir)
 
     if log_code:
         wandb.run.log_code(epath.Path(__file__).parent.parent)

@@ -54,6 +54,12 @@ NOTE: `GIT_LFS_SKIP_SMUDGE=1` is needed to pull LeRobot as a dependency.
 **Docker**: As an alternative to uv installation, we provide instructions for installing openpi using Docker. If you encounter issues with your system setup, consider using Docker to simplify installation. See [Docker Setup](docs/docker.md) for more details.
 
 
+## pi0.5 Hybrid LAR-MoE
+
+This branch adds a hybrid LAR-MoE variant for $\pi_{0.5}$ LIBERO training. Stage 1 learns the latent-aligned student and teacher representation. Stage 2 keeps the pretrained dense $\pi_{0.5}$ action path and adds latent-routed action-space residual experts. Stage 3 freezes the router and refines the residual experts.
+
+![pi0.5 Hybrid LAR-MoE architecture](docs/assets/pi05_hybrid_larmoe_architecture.svg)
+
 
 
 ## Model Checkpoints
@@ -160,7 +166,7 @@ Now we can kick off training with the following command (the `--overwrite` flag 
 XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py pi05_libero --exp-name=my_experiment --overwrite
 ```
 
-The command will log training progress to the console and save checkpoints to the `checkpoints` directory. You can also monitor training progress on the Weights & Biases dashboard. For maximally using the GPU memory, set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training -- this enables JAX to use up to 90% of the GPU memory (vs. the default of 75%).
+The command will log training progress to the console and save checkpoints to the `checkpoints` directory. You can also monitor training progress on the Weights & Biases dashboard. W&B logging is metrics-only by default: training metrics and sanity-check images are logged, while checkpoint weights stay local under `--checkpoint-base-dir` and are not uploaded as W&B artifacts. For maximally using the GPU memory, set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training -- this enables JAX to use up to 90% of the GPU memory (vs. the default of 75%).
 
 **Note:** We provide functionality for *reloading* normalization statistics for state / action normalization from pre-training. This can be beneficial if you are fine-tuning to a new task on a robot that was part of our pre-training mixture. For more details on how to reload normalization statistics, see the [norm_stats.md](docs/norm_stats.md) file.
 

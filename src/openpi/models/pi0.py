@@ -204,12 +204,11 @@ class Pi0(_model.BaseModel):
         (prefix_out, _), _ = self.PaliGemma.llm([prefix_tokens, None], mask=prefix_attn_mask, positions=positions)
         return prefix_out, prefix_mask
 
-    def apply_lar_residual(self, action_tokens, prefix_out, prefix_mask, *, freeze_router: bool = False):
+    def lar_route_probs(self, prefix_out, prefix_mask, *, freeze_router: bool = False):
         if self.lar is None or self.lar.config.stage == "stage1":
-            return action_tokens, None
+            return None
         latent = self.lar.student_latent(prefix_out, prefix_mask)
-        route_probs = self.lar.route_probs(latent, freeze_router=freeze_router)
-        return self.lar.apply_residual(action_tokens, route_probs), route_probs
+        return self.lar.route_probs(latent, freeze_router=freeze_router)
 
     @override
     def compute_loss(
@@ -240,8 +239,16 @@ class Pi0(_model.BaseModel):
         (prefix_out, suffix_out), _ = self.PaliGemma.llm(
             [prefix_tokens, suffix_tokens], mask=attn_mask, positions=positions, adarms_cond=[None, adarms_cond]
         )
-        action_tokens, _ = self.apply_lar_residual(suffix_out[:, -self.action_horizon :], prefix_out, prefix_mask)
-        v_t = self.action_out_proj(action_tokens)
+        action_tokens = suffix_out[:, -self.action_horizon :]
+        route_probs = self.lar_route_probs(
+            prefix_out,
+            prefix_mask,
+            freeze_router=self.lar is not None and self.lar.config.stage == "stage3",
+        )
+        base_v_t = self.action_out_proj(action_tokens)
+        v_t = base_v_t
+        if self.lar is not None and route_probs is not None:
+            v_t = self.lar.apply_action_residual(action_tokens, v_t, route_probs)
 
         return jnp.mean(jnp.square(v_t - u_t), axis=-1)
 
@@ -271,21 +278,36 @@ class Pi0(_model.BaseModel):
         (prefix_out, suffix_out), _ = self.PaliGemma.llm(
             [prefix_tokens, suffix_tokens], mask=attn_mask, positions=positions, adarms_cond=[None, adarms_cond]
         )
-        action_tokens, route_probs = self.apply_lar_residual(
-            suffix_out[:, -self.action_horizon :],
+        action_tokens = suffix_out[:, -self.action_horizon :]
+        route_probs = self.lar_route_probs(
             prefix_out,
             prefix_mask,
             freeze_router=self.lar is not None and self.lar.config.stage == "stage3",
         )
-        v_t = self.action_out_proj(action_tokens)
+        base_v_t = self.action_out_proj(action_tokens)
+        v_t = base_v_t
+        residual_delta = None
+        if self.lar is not None and route_probs is not None:
+            residual_delta = self.lar.action_residual_delta(action_tokens, route_probs)
+            v_t = v_t + residual_delta.astype(v_t.dtype)
         flow_loss = jnp.mean(jnp.square(v_t - u_t))
 
         metrics = {"flow_loss": flow_loss}
         total_loss = flow_loss
         if self.lar is not None and route_probs is not None:
-            aux_loss, lar_metrics = self.lar.policy_aux_loss_and_metrics(prefix_out, prefix_mask, actions, route_probs)
-            total_loss = self.lar.config.flow_weight * flow_loss + aux_loss
-            metrics.update(lar_metrics)
+            if self.lar.config.stage == "stage3":
+                metrics.update(self.lar.routing_metrics(route_probs))
+            else:
+                aux_loss, lar_metrics = self.lar.policy_aux_loss_and_metrics(
+                    prefix_out, prefix_mask, actions, route_probs
+                )
+                total_loss = self.lar.config.flow_weight * flow_loss + aux_loss
+                metrics.update(lar_metrics)
+            if residual_delta is not None:
+                residual_l2 = jnp.mean(jnp.square(residual_delta.astype(jnp.float32)))
+                total_loss = total_loss + self.lar.config.residual_l2_weight * residual_l2
+                metrics["lar_residual_l2"] = residual_l2
+                metrics["lar_residual_rms"] = jnp.sqrt(residual_l2)
         return total_loss, metrics
 
     @override
@@ -349,9 +371,9 @@ class Pi0(_model.BaseModel):
             )
             assert prefix_out is None
             action_tokens = suffix_out[:, -self.action_horizon :]
-            if self.lar is not None and route_probs is not None:
-                action_tokens = self.lar.apply_residual(action_tokens, route_probs)
             v_t = self.action_out_proj(action_tokens)
+            if self.lar is not None and route_probs is not None:
+                v_t = self.lar.apply_action_residual(action_tokens, v_t, route_probs)
 
             return x_t + dt * v_t, time + dt
 

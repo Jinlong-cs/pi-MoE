@@ -47,6 +47,17 @@ import openpi.training.config as _config
 import openpi.training.data_loader as _data
 
 
+_WANDB_CHECKPOINT_EXCLUDE_GLOBS = (
+    "checkpoints/**",
+    "**/checkpoints/**",
+    "**/params/**",
+    "**/train_state/**",
+    "**/optimizer.pt",
+    "**/model.safetensors",
+    "**/*.ckpt",
+)
+
+
 def init_logging():
     level_mapping = {"DEBUG": "D", "INFO": "I", "WARNING": "W", "ERROR": "E", "CRITICAL": "C"}
 
@@ -81,14 +92,28 @@ def init_wandb(config: _config.TrainConfig, *, resuming: bool, enabled: bool = T
 
     if resuming:
         run_id = (ckpt_dir / "wandb_id.txt").read_text().strip()
-        wandb.init(id=run_id, resume="must", project=config.project_name)
+        wandb.init(
+            id=run_id,
+            resume="must",
+            project=config.project_name,
+            save_code=False,
+            settings=wandb.Settings(ignore_globs=_WANDB_CHECKPOINT_EXCLUDE_GLOBS),
+        )
     else:
         wandb.init(
             name=config.exp_name,
             config=dataclasses.asdict(config),
             project=config.project_name,
+            save_code=False,
+            settings=wandb.Settings(ignore_globs=_WANDB_CHECKPOINT_EXCLUDE_GLOBS),
         )
         (ckpt_dir / "wandb_id.txt").write_text(wandb.run.id)
+
+    if config.wandb_checkpoint_artifacts:
+        raise NotImplementedError(
+            "W&B checkpoint artifact upload is disabled by default and is not implemented for this trainer."
+        )
+    logging.info("W&B logging is metrics-only; checkpoints remain local under %s", config.checkpoint_dir)
 
 
 def setup_ddp():
